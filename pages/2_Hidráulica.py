@@ -66,14 +66,24 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
-if 'opcoes_db' not in st.session_state: st.session_state['opcoes_db'] = utils_db.carregar_opcoes()
+@st.cache_data(ttl=60)
+def cached_buscar_projeto(id_proj):
+    return utils_db.buscar_projeto_por_id(id_proj) if id_proj else {}
+
+@st.cache_data(ttl=60)
+def cached_listar_fornecedores():
+    return utils_db.listar_fornecedores()
+
+if 'opcoes_db' not in st.session_state:
+    st.session_state['opcoes_db'] = utils_db.carregar_opcoes()
+
 cat_tecnica_db = f"tecnico_{DISCIPLINA_ATUAL.lower()}"
 
 # =========================================================================
-# 🛡️ BLINDAGEM DO DADOS_EDIT (CORREÇÃO DO ERRO NONE TYPE)
+# 🛡️ BLINDAGEM DO DADOS_EDIT (CORREÇÃO DO ERRO NONE TYPE + CACHE)
 # =========================================================================
 id_projeto = st.session_state.get('id_projeto_editar')
-dados_edit_bruto = utils_db.buscar_projeto_por_id(id_projeto) if id_projeto else {}
+dados_edit_bruto = cached_buscar_projeto(id_projeto)
 dados_edit = dados_edit_bruto if isinstance(dados_edit_bruto, dict) else {}
 # =========================================================================
 
@@ -163,7 +173,6 @@ def gerar_docx(dados):
 
 st.title(f"💧 {DISCIPLINA_ATUAL}")
 if dados_edit: st.info(f"Editando: {dados_edit.get('obra')} | Cliente: {dados_edit.get('cliente')}")
-opcoes = st.session_state.get('opcoes_db', {})
 
 tab1, tab2, tab3, tab4, tab5 = st.tabs(["Cadastro", "Técnico", "Matriz", "SMS", "Comercial"])
 
@@ -172,7 +181,7 @@ with tab1:
     cliente = c1.text_input("Cliente", value=dados_edit.get('cliente', ''))
     obra = c1.text_input("Obra", value=dados_edit.get('obra', ''))
     
-    db_forn = utils_db.listar_fornecedores(); lista_nomes = [""] + [f['Fornecedor'] for f in db_forn]
+    db_forn = cached_listar_fornecedores(); lista_nomes = [""] + [f['Fornecedor'] for f in db_forn]
     val_forn_db = dados_edit.get('fornecedor', ''); idx_f = lista_nomes.index(val_forn_db) if val_forn_db in lista_nomes else 0
     sel_forn = c1.selectbox("Fornecedor (DB):", lista_nomes, index=idx_f)
     forn = c1.text_input("Razão Social (Final):", value=sel_forn if sel_forn else val_forn_db)
@@ -196,22 +205,29 @@ with tab2:
     resumo = st.text_area("Resumo:", value=dados_edit.get('resumo_escopo', '') or TEXTO_RESUMO_PADRAO, height=80)
     st.divider()
     
-    c_a1, c_a2 = st.columns([4,1])
-    novo_item = c_a1.text_input("Novo Item DB (Técnico):", key="add_db_tec")
-    lista_tec_final = sorted(list(set(opcoes.get(cat_tecnica_db, []) + PADRAO_TECNICO)))
-    if c_a2.button("💾 Criar Téc."): 
-        if novo_item and utils_db.aprender_novo_item(cat_tecnica_db, novo_item): 
-            st.session_state['opcoes_db'] = utils_db.carregar_opcoes()
-            lista_tec_final.append(novo_item); lista_tec_final = sorted(list(set(lista_tec_final)))
-            st.toast("✅ Salvo no banco!")
-
+    # --- ITENS TÉCNICOS ---
+    key_ms_tec = f"ms_tec_{DISCIPLINA_ATUAL}_{id_projeto or 'novo'}"
     itens_salvos = dados_edit.get('itens_tecnicos', [])
     if isinstance(itens_salvos, str) and itens_salvos.strip():
         try: itens_salvos = eval(itens_salvos)
         except: itens_salvos = []
     elif not isinstance(itens_salvos, list): itens_salvos = []
-        
-    itens_tec = st.multiselect("Itens do Escopo:", sorted(list(set(lista_tec_final + itens_salvos))), default=itens_salvos)
+
+    if key_ms_tec not in st.session_state:
+        st.session_state[key_ms_tec] = itens_salvos
+
+    c_a1, c_a2 = st.columns([4,1])
+    novo_item = c_a1.text_input("Novo Item DB (Técnico):", key=f"add_db_tec_{DISCIPLINA_ATUAL}")
+    if c_a2.button("💾 Criar Téc."): 
+        if novo_item and utils_db.aprender_novo_item(cat_tecnica_db, novo_item): 
+            st.session_state['opcoes_db'] = utils_db.carregar_opcoes()
+            if novo_item not in st.session_state[key_ms_tec]:
+                st.session_state[key_ms_tec].append(novo_item)
+            st.toast("✅ Salvo no banco e já selecionado!")
+
+    opcoes_atualizadas = st.session_state.get('opcoes_db', {})
+    lista_tec_final = sorted(list(set(opcoes_atualizadas.get(cat_tecnica_db, []) + PADRAO_TECNICO + st.session_state[key_ms_tec])))
+    itens_tec = st.multiselect("Itens do Escopo:", lista_tec_final, key=key_ms_tec)
     
     comentarios_salvos = dados_edit.get('comentarios_itens', {})
     if isinstance(comentarios_salvos, str) and comentarios_salvos.strip():
@@ -222,28 +238,40 @@ with tab2:
     comentarios_novos = {}
     if itens_tec:
         st.caption("📝 Detalhe os itens:")
-        for i in itens_tec: comentarios_novos[i] = st.text_input(f"Detalhe '{i}':", value=comentarios_salvos.get(i, ""))
+        for i in itens_tec:
+            comentarios_novos[i] = st.text_input(
+                f"Detalhe '{i}':",
+                value=comentarios_salvos.get(i, ""),
+                key=f"det_{DISCIPLINA_ATUAL}_{id_projeto or 'novo'}_{i}"
+            )
             
     st.divider()
     tec_livre = st.text_area("Observações Gerais:", value=dados_edit.get('tecnico_livre', ''))
     
+    # --- ITENS DE QUALIDADE ---
     st.divider(); st.markdown("#### Qualidade")
-    c_q1, c_q2 = st.columns([4,1])
-    novo_item_q = c_q1.text_input("Novo Item DB (Qualidade):", key="add_db_qual")
-    lista_qual = sorted(list(set(opcoes.get(f"qualidade_{DISCIPLINA_ATUAL.lower()}", []) + PADRAO_QUALIDADE)))
-    if c_q2.button("💾 Criar Qual."): 
-        if novo_item_q and utils_db.aprender_novo_item(f"qualidade_{DISCIPLINA_ATUAL.lower()}", novo_item_q): 
-            st.session_state['opcoes_db'] = utils_db.carregar_opcoes()
-            lista_qual.append(novo_item_q); lista_qual = sorted(list(set(lista_qual)))
-            st.toast("✅ Qualidade salva no banco!")
-    
+    key_ms_qual = f"ms_qual_{DISCIPLINA_ATUAL}_{id_projeto or 'novo'}"
     itens_salvos_q = dados_edit.get('itens_qualidade', [])
     if isinstance(itens_salvos_q, str) and itens_salvos_q.strip():
         try: itens_salvos_q = eval(itens_salvos_q)
         except: itens_salvos_q = []
     elif not isinstance(itens_salvos_q, list): itens_salvos_q = []
-        
-    itens_qual = st.multiselect("Itens Qualidade:", sorted(list(set(lista_qual + itens_salvos_q))), default=itens_salvos_q)
+
+    if key_ms_qual not in st.session_state:
+        st.session_state[key_ms_qual] = itens_salvos_q
+
+    c_q1, c_q2 = st.columns([4,1])
+    novo_item_q = c_q1.text_input("Novo Item DB (Qualidade):", key=f"add_db_qual_{DISCIPLINA_ATUAL}")
+    if c_q2.button("💾 Criar Qual."): 
+        if novo_item_q and utils_db.aprender_novo_item(f"qualidade_{DISCIPLINA_ATUAL.lower()}", novo_item_q): 
+            st.session_state['opcoes_db'] = utils_db.carregar_opcoes()
+            if novo_item_q not in st.session_state[key_ms_qual]:
+                st.session_state[key_ms_qual].append(novo_item_q)
+            st.toast("✅ Qualidade salva no banco e já selecionada!")
+    
+    opcoes_atualizadas = st.session_state.get('opcoes_db', {})
+    lista_qual = sorted(list(set(opcoes_atualizadas.get(f"qualidade_{DISCIPLINA_ATUAL.lower()}", []) + PADRAO_QUALIDADE + st.session_state[key_ms_qual])))
+    itens_qual = st.multiselect("Itens Qualidade:", lista_qual, key=key_ms_qual)
 
 with tab3:
     escolhas = {}
@@ -305,14 +333,19 @@ dados = {
 col_b1, col_b2 = st.columns(2)
 with col_b1:
     if st.button("☁️ APENAS SALVAR NO DB"):
-        if utils_db.registrar_projeto(dados): st.success("Salvo no banco de dados!")
-        else: st.error("Erro ao salvar.")
+        if utils_db.registrar_projeto(dados):
+            st.cache_data.clear()
+            st.success("Salvo no banco de dados!")
+        else:
+            st.error("Erro ao salvar.")
 with col_b2:
     if st.button("💾 SALVAR E PREPARAR DOCX", type="primary"):
         if utils_db.registrar_projeto(dados):
+            st.cache_data.clear()
             st.success("Salvo! Clique no botão verde abaixo para baixar.")
             st.session_state[f'btn_docx_{DISCIPLINA_ATUAL}'] = True
-        else: st.error("Erro ao salvar.")
+        else:
+            st.error("Erro ao salvar.")
     if st.session_state.get(f'btn_docx_{DISCIPLINA_ATUAL}', False):
         b = gerar_docx(dados)
         st.download_button(
