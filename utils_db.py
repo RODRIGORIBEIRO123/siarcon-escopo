@@ -1,6 +1,8 @@
-import streamlit as st
+import streamlit as stimport streamlit as st
 import pandas as pd
 import gspread
+import requests
+import time
 from datetime import datetime
 
 # ==================================================
@@ -15,7 +17,8 @@ def _conectar_gsheets():
         creds_dict = dict(st.secrets["gcp_service_account"])
         if "private_key" in creds_dict:
             chave = creds_dict["private_key"]
-            if "\n" not in chave: creds_dict["private_key"] = chave.replace("\\n", "\n")
+            if "\n" not in chave:
+                creds_dict["private_key"] = chave.replace("\\n", "\n")
         
         gc = gspread.service_account_from_dict(creds_dict)
         return gc.open("DB_SIARCON") 
@@ -56,7 +59,6 @@ def verificar_login_db(usuario, senha):
 # ==================================================
 def listar_todos_projetos():
     df = _ler_aba_como_df("Projetos")
-    # Garante colunas mínimas para o dashboard não quebrar
     cols_minimas = ['_id', 'status', 'disciplina', 'cliente', 'obra', 'prazo']
     if df.empty: return pd.DataFrame(columns=cols_minimas)
     
@@ -71,7 +73,6 @@ def buscar_projeto_por_id(id_projeto):
     if df.empty: return None
     projeto = df[df['_id'] == str(id_projeto)]
     if not projeto.empty:
-        # Preenche vazios com string vazia para não travar os campos de texto
         return projeto.fillna("").iloc[0].to_dict()
     return None
 
@@ -82,53 +83,45 @@ def registrar_projeto(dados):
     sh = _conectar_gsheets()
     if not sh: return False
     try:
-        # 1. Tenta pegar a aba ou criar
         try: ws = sh.worksheet("Projetos")
         except: 
             ws = sh.add_worksheet("Projetos", 100, 20)
         
-        # 2. Pega os headers atuais (cabeçalho)
         headers_atuais = ws.row_values(1)
         if not headers_atuais:
             headers_atuais = ['_id', 'status', 'disciplina', 'cliente', 'obra']
             ws.append_row(headers_atuais)
 
-        # --- A MÁGICA ACONTECE AQUI ---
-        # 3. Verifica se tem alguma chave nova (ex: itens_tecnicos) que não tem coluna ainda
         novas_colunas = []
         for chave in dados.keys():
             if chave not in headers_atuais:
                 novas_colunas.append(chave)
         
-        # Se tiver coluna nova faltando, cria ela na planilha
         if novas_colunas:
-            # Adiciona colunas extras
             ws.add_cols(len(novas_colunas))
-            # Atualiza a lista local de headers e escreve na linha 1
             headers_atuais.extend(novas_colunas)
             ws.update(range_name="A1", values=[headers_atuais])
 
-        # 4. Gera ID se não tiver
         if '_id' not in dados or not dados['_id']: 
             dados['_id'] = datetime.now().strftime("%Y%m%d%H%M%S")
 
-        # 5. Prepara a linha de dados na ordem correta dos headers
         row_data = []
         for h in headers_atuais:
-            valor = str(dados.get(h, "")) # Converte tudo para string para evitar erro
+            valor = str(dados.get(h, ""))
             row_data.append(valor)
 
-        # 6. Busca se já existe para atualizar
         cell = None
         try: cell = ws.find(str(dados['_id']), in_column=1)
         except: pass
 
         if cell: 
-            # Atualiza linha existente
             ws.update(range_name=f"A{cell.row}", values=[row_data])
         else: 
-            # Cria nova linha
             ws.append_row(row_data)
+
+        # Salva o fornecedor automaticamente na aba FORNECEDORES
+        if dados.get('fornecedor'):
+            salvar_fornecedor(dados.get('fornecedor'), dados.get('cnpj_fornecedor', ''))
             
         return True
     except Exception as e:
@@ -148,28 +141,69 @@ def excluir_projeto(id_projeto):
     return False
 
 # ==================================================
-# 4. AUXILIARES
+# 4. AUXILIARES (FORNECEDORES E OPÇÕES)
 # ==================================================
-def listar_fornecedores():
+def salvar_fornecedor(nome, cnpj=""):
+    nome_limpo = str(nome).strip()
+    cnpj_limpo = str(cnpj).strip()
+    if not nome_limpo:
+        return False
+
     sh = _conectar_gsheets()
-    if not sh: return []
+    if not sh:
+        return False
     try:
-        ws = sh.worksheet("FORNECEDORES")
+        try:
+            ws = sh.worksheet("FORNECEDORES")
+        except:
+            ws = sh.add_worksheet("FORNECEDORES", 500, 5)
+            ws.append_row(["Fornecedor", "CNPJ"])
+
         vals = ws.get_all_values()
-        if len(vals) > 1:
-            lista = []
-            for row in vals[1:]:
-                if row and row[0]: 
-                    cnpj = row[1] if len(row) > 1 else ""
-                    lista.append({'Fornecedor': row[0], 'CNPJ': cnpj})
-            return lista
-    except: pass
-    
-    # Fallback para aprender da aba Dados se não tiver aba fornecedores
-    df = _ler_aba_como_df("Dados")
-    if not df.empty and 'Fornecedor' in df.columns:
-        return df[['Fornecedor', 'CNPJ']].dropna(subset=['Fornecedor']).drop_duplicates().to_dict('records')
-    return []
+        if not vals:
+            ws.append_row(["Fornecedor", "CNPJ"])
+            vals = [["Fornecedor", "CNPJ"]]
+
+        for idx, row in enumerate(vals[1:], start=2):
+            if row and row[0].strip().lower() == nome_limpo.lower():
+                cnpj_atual = row[1].strip() if len(row) > 1 else ""
+                if cnpj_limpo and not cnpj_atual:
+                    ws.update_cell(idx, 2, cnpj_limpo)
+                return True
+
+        ws.append_row([nome_limpo, cnpj_limpo])
+        return True
+    except Exception as e:
+        print(f"Erro ao salvar fornecedor: {e}")
+        return False
+
+def listar_fornecedores():
+    fornecedores_map = {}
+
+    sh = _conectar_gsheets()
+    if sh:
+        try:
+            ws = sh.worksheet("FORNECEDORES")
+            vals = ws.get_all_values()
+            if len(vals) > 1:
+                for row in vals[1:]:
+                    if row and row[0].strip():
+                        nome = row[0].strip()
+                        cnpj = row[1].strip() if len(row) > 1 else ""
+                        fornecedores_map[nome.lower()] = {'Fornecedor': nome, 'CNPJ': cnpj}
+        except:
+            pass
+
+    # Complementa com fornecedores já salvos em escopos antigos na aba Projetos
+    df_proj = _ler_aba_como_df("Projetos")
+    if not df_proj.empty and 'fornecedor' in df_proj.columns:
+        for _, row in df_proj.iterrows():
+            nome = str(row.get('fornecedor', '')).strip()
+            cnpj = str(row.get('cnpj_fornecedor', '')).strip()
+            if nome and nome.lower() not in fornecedores_map:
+                fornecedores_map[nome.lower()] = {'Fornecedor': nome, 'CNPJ': cnpj}
+
+    return sorted(fornecedores_map.values(), key=lambda x: x['Fornecedor'].lower())
 
 def carregar_opcoes():
     df = _ler_aba_como_df("Dados")
@@ -194,8 +228,9 @@ def aprender_novo_item(categoria, novo_item):
         return True
     except: return False
 
-# ... (Mantenha o resto do arquivo igual) ...
-
+# ==================================================
+# 5. ROMANEIOS E ROTAS (LOGÍSTICA)
+# ==================================================
 def registrar_romaneio(dados):
     sh = _conectar_gsheets()
     if not sh: return False
@@ -203,9 +238,7 @@ def registrar_romaneio(dados):
         try: ws = sh.worksheet("Romaneios")
         except: ws = sh.add_worksheet("Romaneios", 100, 20)
         
-        # Adicionado 'destino' no cabeçalho
         headers = ['id', 'data', 'obra', 'destino', 'materiais_json', 'responsavel_envio', 'responsavel_recebimento']
-        
         if not ws.row_values(1): ws.append_row(headers)
 
         if 'id' not in dados or not dados['id']: 
@@ -215,7 +248,7 @@ def registrar_romaneio(dados):
             str(dados.get('id', '')),
             str(dados.get('data', '')),
             str(dados.get('obra', '')),
-            str(dados.get('destino', '')), # Novo Campo
+            str(dados.get('destino', '')),
             str(dados.get('materiais_json', '')),
             str(dados.get('responsavel_envio', '')),
             str(dados.get('responsavel_recebimento', ''))
@@ -226,10 +259,6 @@ def registrar_romaneio(dados):
     except Exception as e:
         print(f"Erro ao salvar romaneio: {e}")
         return False
-
-# --- ADICIONE AO FINAL DE utils_db.py ---
-
-# --- ADICIONE ISTO NO FINAL DO ARQUIVO utils_db.py ---
 
 def registrar_parada_rota(dados):
     sh = _conectar_gsheets()
@@ -267,14 +296,11 @@ def listar_rotas_dia(data_filtro=None):
     df = _ler_aba_como_df("Rotas")
     if df.empty: return df
     
-    # Normaliza a data para garantir que string bata com string
     if data_filtro:
         df['data_rota'] = df['data_rota'].astype(str)
         
-        # Função para forçar formato DD/MM/YYYY
         def normalizar_data(d):
             try:
-                # Se vier como YYYY-MM-DD (Padrão Sheets), converte
                 if "-" in d and len(d.split("-")[0]) == 4:
                     return datetime.strptime(d, "%Y-%m-%d").strftime("%d/%m/%Y")
             except: pass
@@ -283,7 +309,6 @@ def listar_rotas_dia(data_filtro=None):
         df['data_rota'] = df['data_rota'].apply(normalizar_data)
         df = df[df['data_rota'] == str(data_filtro)]
     
-    # Ordena por Ordem
     try:
         df['ordem'] = pd.to_numeric(df['ordem'])
         df = df.sort_values('ordem')
@@ -298,59 +323,12 @@ def concluir_parada(id_parada):
         ws = sh.worksheet("Rotas")
         cell = ws.find(str(id_parada), in_column=1)
         if cell:
-            # Coluna 8 (H) é Status, Coluna 10 (J) é Hora Conclusão
             hora_agora = datetime.now().strftime("%H:%M")
             ws.update_cell(cell.row, 8, "Concluído")
             ws.update_cell(cell.row, 10, hora_agora)
             return True
     except: pass
     return False
-
-# --- ADICIONE AO FINAL DE utils_db.py ---
-import requests
-
-def obter_coordenadas(endereco):
-    """Converte endereço em Lat/Lon usando Nominatim (Grátis)"""
-    try:
-        url = "https://nominatim.openstreetmap.org/search"
-        headers = {'User-Agent': 'SiarconLogistica/1.0'}
-        params = {'q': endereco, 'format': 'json', 'limit': 1}
-        response = requests.get(url, headers=headers, params=params).json()
-        if response:
-            return float(response[0]['lat']), float(response[0]['lon'])
-    except:
-        pass
-    return None, None
-
-def calcular_rota_osrm(pontos):
-    """
-    Calcula distância e tempo total passando por vários pontos.
-    pontos: lista de tuplas [(lat, lon), (lat, lon), ...]
-    """
-    if len(pontos) < 2:
-        return 0, 0, [] # Sem rota
-
-    # Formata coordenadas para OSRM: lon,lat;lon,lat
-    coords_str = ";".join([f"{p[1]},{p[0]}" for p in pontos])
-    url = f"http://router.project-osrm.org/route/v1/driving/{coords_str}?overview=false"
-    
-    try:
-        r = requests.get(url).json()
-        if 'routes' in r:
-            distancia_m = r['routes'][0]['distance']
-            tempo_s = r['routes'][0]['duration']
-            
-            km = round(distancia_m / 1000, 1)
-            minutos = round(tempo_s / 60)
-            return km, minutos
-    except:
-        pass
-    
-    return 0, 0
-
-# --- ATUALIZAÇÃO NO FINAL DE utils_db.py ---
-import requests
-import time
 
 def obter_coordenadas(endereco):
     """
@@ -359,14 +337,12 @@ def obter_coordenadas(endereco):
     """
     if not endereco: return 0, 0
     
-    # Melhora a busca adicionando contexto se for muito curta
     termo_busca = endereco
     if "brasil" not in termo_busca.lower():
         termo_busca += ", Brasil"
         
     try:
         url = "https://nominatim.openstreetmap.org/search"
-        # User-Agent é obrigatório pelas regras do Nominatim
         headers = {'User-Agent': 'SiarconApp/1.0 (contato@siarcon.com)'}
         params = {'q': termo_busca, 'format': 'json', 'limit': 1}
         
@@ -388,10 +364,7 @@ def calcular_rota_osrm(pontos):
     if len(pontos) < 2:
         return 0, 0, None
 
-    # Formata para OSRM: lon,lat;lon,lat (Atenção: OSRM usa Longitude,Latitude)
     coords_str = ";".join([f"{p[1]},{p[0]}" for p in pontos])
-    
-    # overview=full retorna a geometria para desenhar no mapa
     url = f"http://router.project-osrm.org/route/v1/driving/{coords_str}?overview=full&geometries=geojson"
     
     try:
@@ -400,7 +373,7 @@ def calcular_rota_osrm(pontos):
             rota = r['routes'][0]
             distancia_m = rota['distance']
             tempo_s = rota['duration']
-            geometry = rota['geometry'] # Linha para desenhar no mapa
+            geometry = rota['geometry']
             
             km = round(distancia_m / 1000, 1)
             minutos = round(tempo_s / 60)
@@ -418,18 +391,15 @@ def atualizar_coordenadas_rota(id_rota, lat, lon):
         ws = sh.worksheet("Rotas")
         cell = ws.find(str(id_rota), in_column=1)
         if cell:
-            # Colunas de Lat/Lon (K e L -> indices 11 e 12)
-            # Se sua planilha tiver ordem diferente, isso ajusta
-            # Headers: id, data, ordem, tipo, cliente, endereco, motorista, status, obs, hora, tempo_est, lat, lon
-            # Lat é col 12, Lon é col 13
             ws.update_cell(cell.row, 12, str(lat).replace('.', ','))
             ws.update_cell(cell.row, 13, str(lon).replace('.', ','))
             return True
     except: pass
     return False
 
-# --- ADICIONE AO FINAL DE utils_db.py ---
-
+# ==================================================
+# 6. SUPRIMENTOS
+# ==================================================
 def listar_todos_suprimentos():
     df = _ler_aba_como_df("Suprimentos")
     cols_minimas = ['id_item', 'obra', 'item', 'data_solicitada', 'status', 'fornecedor', 'outros', 'ultima_alteracao']
@@ -451,15 +421,9 @@ def salvar_lote_suprimentos(df_completo):
         except: 
             ws = sh.add_worksheet("Suprimentos", 500, 10)
             
-        # Limpa o conteúdo anterior e atualiza com os novos dados incluindo o cabeçalho
         ws.clear()
-        
-        # Converte tudo para string para evitar problemas de sincronização com o Sheets
         df_string = df_completo.astype(str).replace("nan", "")
-        
-        # Prepara a lista com cabeçalho + dados
         dados_finais = [df_string.columns.tolist()] + df_string.values.tolist()
-        
         ws.update(range_name="A1", values=dados_finais)
         return True
     except Exception as e:
