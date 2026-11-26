@@ -1,7 +1,11 @@
+import os
 import streamlit as st
 from docx import Document
-from docx.shared import Pt
+from docx.shared import Pt, Inches, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.table import WD_TABLE_ALIGNMENT, WD_ALIGN_VERTICAL
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import nsdecls, qn
 import io
 import time
 from datetime import date, datetime
@@ -10,54 +14,20 @@ import utils_db
 if 'logado' not in st.session_state or not st.session_state['logado']:
     st.warning("🔒 Acesso negado."); st.stop()
 
-DISCIPLINA_ATUAL = "Hidráulica"
-TEXTO_RESUMO_PADRAO = "Este escopo contempla o fornecimento montagens mecânicas, conforme detalhamento a seguir."
+DISCIPLINA_ATUAL = 'Hidráulica'
+TEXTO_RESUMO_PADRAO = 'Este escopo contempla o fornecimento montagens mecânicas, conforme detalhamento a seguir.'
 
-ITENS_MATRIZ = [
-    "Fornecimento das tubulações", "Fornecimento das válvulas manuais", "Fornecimento materiais dreno",
-    "Fornecimento materiais isolamento térmico", "Fornecimento materiais suportação", 
-    "Fornecimento materiais consumíveis", "Balanceamento hidrônico", 
-    "Testes Hidrostáticos", "Fornecimento válvulas de controle e balanceamento",
-    "Plataforma elevatória", "Escada tipo 'A'", "Hospedagens", "Refeições", "Deslocamento até a obra"
-]
+ITENS_MATRIZ = ['Fornecimento das tubulações', 'Fornecimento das válvulas manuais', 'Fornecimento materiais dreno', 'Fornecimento materiais isolamento térmico', 'Fornecimento materiais suportação', 'Fornecimento materiais consumíveis', 'Balanceamento hidrônico', 'Testes Hidrostáticos', 'Fornecimento válvulas de controle e balanceamento', 'Fornecimento de Plataformas elevatórias', "Fornecimento de escadas tipo 'A'", 'Fornecimento de Uniformes e EPIs', 'Hospedagens', 'Alimentação / Refeições', 'Deslocamento até a obra']
 
-PADRAO_TECNICO = [
-    "Montagem de Tubulação em Aço Carbono (Solda/Rosca)", "Fabricação e montagem da suportação",
-    "Montagem de Tubulação em PPR/PVC", "Fabricação e montagem dos cavaletes de água gelada",
-    "Fabricação e montagem dos cavaletes de água quente", "Fabricação e montagem dos cavaletes de vapor e condensado",
-    "Fabricação e montagem dos cavaletes das bombas", "Fabricação e montagem dos cavaletes dos chillers",
-    "Fabricação e montagem dos cavaletes do trocador de calor", "Instalação de Válvulas de Controle e Bloqueio",
-    "Instalação de Válvulas de Balanceamento", "Instalação de Filtros Y e Purgadores",
-    "Instalação de Manômetros e Termômetros", "Aplicação de Isolamento em Borracha Elastomérica",
-    "Aplicação de isolamento em calhas de lã de rocha", "Aplicação de isolamento nas redes de dreno",
-    "Montagem da rede de dreno", "Proteção Mecânica em Alumínio liso", 
-    "Proteção Mecânica em Alumínio corrugado", "Instalação de Bombas", "Execução de Drenos de Condensados"
-]
+PADRAO_TECNICO = ['Montagem de Tubulação em Aço Carbono (Solda/Rosca)', 'Fabricação e montagem da suportação', 'Montagem de Tubulação em PPR/PVC', 'Fabricação e montagem dos cavaletes de água gelada', 'Fabricação e montagem dos cavaletes de água quente', 'Fabricação e montagem dos cavaletes de vapor e condensado', 'Fabricação e montagem dos cavaletes das bombas', 'Fabricação e montagem dos cavaletes dos chillers', 'Fabricação e montagem dos cavaletes do trocador de calor', 'Instalação de Válvulas de Controle e Bloqueio', 'Instalação de Válvulas de Balanceamento', 'Instalação de Filtros Y e Purgadores', 'Instalação de Manômetros e Termômetros', 'Aplicação de Isolamento em Borracha Elastomérica', 'Aplicação de isolamento em calhas de lã de rocha', 'Aplicação de isolamento nas redes de dreno', 'Montagem da rede de dreno', 'Proteção Mecânica em Alumínio liso', 'Proteção Mecânica em Alumínio corrugado', 'Instalação de Bombas', 'Execução de Drenos de Condensados']
 
-PADRAO_QUALIDADE = [
-    "Teste Hidrostático de Pressão", "Inspeção Visual de Soldas", 
-    "Aplicação de fundo das tubulações", "Verificação de Alinhamento e Prumo", 
-    "Limpeza da rede de água", "Limpeza dos filtro Y", "Limpeza do local de trabalho"
-]
+PADRAO_QUALIDADE = ['Teste Hidrostático de Pressão', 'Inspeção Visual de Soldas', 'Aplicação de fundo das tubulações', 'Verificação de Alinhamento e Prumo', 'Limpeza da rede de água', 'Limpeza dos filtro Y', 'Limpeza do local de trabalho']
 
-SMS_PADRAO_DOC = [
-    "Ficha de registro", "ASO (Atestado de Saúde Ocupacional)", "Ficha de EPI", "Ordem de Serviço",
-    "Certificados de Treinamento", "NR-01 (Disposições Gerais)", "NR-06 (Equipamento de Proteção Individual)",
-    "NR-12 (Segurança em Máquinas e Equipamentos)", "NR-18 (Construção Civil)", "NR-35 (Trabalho em Altura)",
-    "Comprovações de recolhimento de INSS, FGTS e folha de pagamento"
-]
+SMS_PADRAO_DOC = ['Ficha de registro', 'ASO (Atestado de Saúde Ocupacional)', 'Ficha de EPI', 'Ordem de Serviço', 'Certificados de Treinamento', 'NR-01 (Disposições Gerais)', 'NR-06 (Equipamento de Proteção Individual)', 'NR-12 (Segurança em Máquinas e Equipamentos)', 'NR-18 (Construção Civil)', 'NR-35 (Trabalho em Altura)', 'Comprovações de recolhimento de INSS, FGTS e folha de pagamento']
 
-LISTA_NRS_SELECAO = [
-    "NR-03 (Embargo e Interdição)", "NR-04 (SESMT)", "NR-05 (CIPA)", 
-    "NR-07 (PCMSO)", "NR-08 (Edificações)", "NR-09 (Avaliação e Controle de Exposições)", 
-    "NR-10 (Eletricidade)", "NR-11 (Transporte e Movimentação)", "NR-13 (Vasos de Pressão)", 
-    "NR-15 (Insalubridade)", "NR-16 (Periculosidade)", "NR-17 (Ergonomia)", 
-    "NR-19 (Explosivos)", "NR-20 (Inflamáveis)", "NR-21 (Trabalho a Céu Aberto)", "NR-23 (Incêndios)", 
-    "NR-24 (Condições Sanitárias)", "NR-25 (Resíduos)", "NR-26 (Sinalização)", "NR-28 (Fiscalização)", 
-    "NR-33 (Espaços Confinados)", "NR-38 (Limpeza Urbana)"
-]
+LISTA_NRS_SELECAO = ['NR-03 (Embargo e Interdição)', 'NR-04 (SESMT)', 'NR-05 (CIPA)', 'NR-07 (PCMSO)', 'NR-08 (Edificações)', 'NR-09 (Avaliação e Controle de Exposições)', 'NR-10 (Eletricidade)', 'NR-11 (Transporte e Movimentação)', 'NR-13 (Vasos de Pressão)', 'NR-15 (Insalubridade)', 'NR-16 (Periculosidade)', 'NR-17 (Ergonomia)', 'NR-19 (Explosivos)', 'NR-20 (Inflamáveis)', 'NR-21 (Trabalho a Céu Aberto)', 'NR-23 (Incêndios)', 'NR-24 (Condições Sanitárias)', 'NR-25 (Resíduos)', 'NR-26 (Sinalização)', 'NR-28 (Fiscalização)', 'NR-33 (Espaços Confinados)', 'NR-38 (Limpeza Urbana)']
 
-st.set_page_config(page_title=f"Escopo {DISCIPLINA_ATUAL}", page_icon="💧", layout="wide")
+st.set_page_config(page_title=f"Escopo {DISCIPLINA_ATUAL}", page_icon='💧', layout="wide")
 
 st.markdown("""
     <style>
@@ -104,72 +74,252 @@ def formatar_moeda(valor):
         return f"R$ {v_float:,.2f}".replace(',', 'X').replace('.', ',').replace('X', '.')
     except: return f"R$ {valor}" if not str(valor).startswith("R$") else str(valor)
 
+def _limpar_pontuacao(texto):
+    """Remove pontuação solta no final de um item antes de aplicar a regra padrão."""
+    return str(texto).strip().rstrip(".;,")
+
+def _set_cell_bg(cell, hex_color):
+    shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{hex_color}"/>')
+    cell._tc.get_or_add_tcPr().append(shading)
+
+def _set_cell_margins(cell, top=65, bottom=65, left=100, right=100):
+    tcPr = cell._tc.get_or_add_tcPr()
+    tcMar = OxmlElement('w:tcMar')
+    for m, val in [('top', top), ('bottom', bottom), ('left', left), ('right', right)]:
+        node = OxmlElement(f'w:{m}')
+        node.set(qn('w:w'), str(val))
+        node.set(qn('w:type'), 'dxa')
+        tcMar.append(node)
+    tcPr.append(tcMar)
+
 def gerar_docx(dados):
     doc = Document()
-    try: style = doc.styles['Normal']; style.font.name = 'Calibri'; style.font.size = Pt(11)
-    except: pass
-    
-    head = doc.add_heading(f'ESCOPO - {dados["disciplina"].upper()}', 0)
-    head.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    sub = doc.add_paragraph('SIARCON ENGENHARIA')
-    sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    sub.runs[0].bold = True; sub.runs[0].font.size = Pt(20)
-    
-    doc.add_heading('1. DADOS DA OBRA', 1)
-    table = doc.add_table(rows=9, cols=2); table.style = 'Table Grid'
+
+    for section in doc.sections:
+        section.top_margin = Inches(0.75)
+        section.bottom_margin = Inches(0.75)
+        section.left_margin = Inches(0.8)
+        section.right_margin = Inches(0.8)
+
+    cor_primaria = RGBColor(0x1B, 0x36, 0x5D)
+    cor_cinza = RGBColor(0x55, 0x55, 0x55)
+
+    try:
+        style = doc.styles['Normal']
+        style.font.name = 'Calibri'
+        style.font.size = Pt(10.5)
+    except:
+        pass
+
+    # 1. LOGO SUTIL NO TOPO (logo_siarcon.png)
+    caminho_logo = None
+    for nome_arq in ["logo_siarcon.png", "assets/logo_siarcon.png", "pages/logo_siarcon.png"]:
+        if os.path.exists(nome_arq):
+            caminho_logo = nome_arq
+            break
+
+    if caminho_logo:
+        p_logo = doc.add_paragraph()
+        p_logo.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p_logo.paragraph_format.space_after = Pt(4)
+        p_logo.add_run().add_picture(caminho_logo, width=Inches(1.6))
+    else:
+        sub = doc.add_paragraph()
+        sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        sub.paragraph_format.space_after = Pt(2)
+        r_sub = sub.add_run('SIARCON ENGENHARIA')
+        r_sub.bold = True
+        r_sub.font.size = Pt(11)
+        r_sub.font.color.rgb = cor_cinza
+
+    # 2. TÍTULO COM CÓDIGO DA REVISÃO (quando preenchido)
+    rev_limpa = str(dados.get('revisao', '')).strip()
+    titulo_doc = f'ESCOPO - {dados["disciplina"].upper()}'
+    if rev_limpa and rev_limpa != '-':
+        titulo_doc += f'  |  {rev_limpa.upper()}'
+
+    p_title = doc.add_paragraph()
+    p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_title.paragraph_format.space_before = Pt(2)
+    p_title.paragraph_format.space_after = Pt(12)
+    r_title = p_title.add_run(titulo_doc)
+    r_title.bold = True
+    r_title.font.size = Pt(18)
+    r_title.font.color.rgb = cor_primaria
+
+    def add_section_heading(texto):
+        p = doc.add_paragraph()
+        p.paragraph_format.space_before = Pt(12)
+        p.paragraph_format.space_after = Pt(6)
+        p.paragraph_format.keep_with_next = True
+        r = p.add_run(texto)
+        r.bold = True
+        r.font.size = Pt(12.5)
+        r.font.color.rgb = cor_primaria
+        pPr = p._p.get_or_add_pPr()
+        pBdr = parse_xml(f'<w:pBdr {nsdecls("w")}><w:bottom w:val="single" w:sz="6" w:space="2" w:color="1B365D"/></w:pBdr>')
+        pPr.append(pBdr)
+        return p
+
+    # 1. DADOS DA OBRA
+    add_section_heading('1. DADOS DA OBRA')
     info_rows = [
-        ("CLIENTE", dados['cliente']), ("OBRA", dados['obra']), ("FORNECEDOR", dados['fornecedor']),
-        ("CNPJ FORNECEDOR", dados.get('cnpj_fornecedor', '-')), ("ENGENHARIA", dados['responsavel']), 
-        ("OBRAS", dados.get('resp_obras', '')), ("SUPRIMENTOS", dados['resp_suprimentos']), 
-        ("PROJETOS REFERÊNCIA", dados.get('projetos_referencia', '-')), 
-        ("DATA / REVISÃO", f"{datetime.now().strftime('%d/%m/%Y')}  |  Rev: {dados.get('revisao','-')}")
+        ("CLIENTE", dados['cliente']),
+        ("OBRA", dados['obra']),
+        ("FORNECEDOR", dados['fornecedor']),
+        ("CNPJ FORNECEDOR", dados.get('cnpj_fornecedor', '-')),
+        ("ENGENHARIA", dados['responsavel']),
+        ("OBRAS", dados.get('resp_obras', '')),
+        ("SUPRIMENTOS", dados['resp_suprimentos']),
+        ("PROJETOS REFERÊNCIA", dados.get('projetos_referencia', '-')),
+        ("DATA / REVISÃO", f"{datetime.now().strftime('%d/%m/%Y')}  |  Rev: {rev_limpa or '-'}")
     ]
+    table = doc.add_table(rows=len(info_rows), cols=2)
+    table.style = 'Table Grid'
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
     for idx, (label, value) in enumerate(info_rows):
         row = table.rows[idx]
-        row.cells[0].text = label; row.cells[0].paragraphs[0].runs[0].bold = True
-        row.cells[1].text = str(value)
+        c0, c1 = row.cells[0], row.cells[1]
+        c0.width = Inches(2.1)
+        c1.width = Inches(4.8)
+        _set_cell_bg(c0, "EEF2F7")
+        _set_cell_margins(c0, 60, 60, 100, 100)
+        _set_cell_margins(c1, 60, 60, 100, 100)
+        c0.text = ""
+        r0 = c0.paragraphs[0].add_run(label)
+        r0.bold = True
+        r0.font.size = Pt(9.5)
+        r0.font.color.rgb = cor_primaria
+        c1.text = ""
+        r1 = c1.paragraphs[0].add_run(str(value))
+        r1.font.size = Pt(10)
 
-    doc.add_heading('2. ESCOPO TÉCNICO', 1)
-    doc.add_paragraph(dados.get('resumo_escopo', ''))
+    # 2. ESCOPO TÉCNICO
+    add_section_heading('2. ESCOPO TÉCNICO')
+    p_res = doc.add_paragraph(dados.get('resumo_escopo', ''))
+    p_res.paragraph_format.space_after = Pt(6)
     if dados.get('tecnico_livre'):
-        p = doc.add_paragraph(); p.add_run("OBSERVAÇÕES GERAIS:").bold = True
+        p = doc.add_paragraph()
+        p.paragraph_format.space_after = Pt(2)
+        p.add_run("OBSERVAÇÕES GERAIS:").bold = True
         doc.add_paragraph(dados['tecnico_livre'])
-    p = doc.add_paragraph(); p.add_run("DETALHAMENTO:").bold = True
-    comentarios = dados.get('comentarios_itens', {})
-    for item in dados.get('itens_tecnicos', []):
-        p = doc.add_paragraph(style='List Bullet')
-        run = p.add_run(item); run.bold = True
-        if comentarios.get(item): p.add_run(f": {comentarios[item]}")
 
+    itens_tec_doc = dados.get('itens_tecnicos', [])
+    if itens_tec_doc:
+        p = doc.add_paragraph()
+        p.paragraph_format.space_after = Pt(4)
+        p.add_run("DETALHAMENTO:").bold = True
+        comentarios = dados.get('comentarios_itens', {})
+        total_tec = len(itens_tec_doc)
+        for idx, item in enumerate(itens_tec_doc):
+            pontuacao = "." if idx == total_tec - 1 else ";"
+            p = doc.add_paragraph(style='List Bullet')
+            p.paragraph_format.space_after = Pt(2)
+            item_limpo = _limpar_pontuacao(item)
+            if comentarios.get(item):
+                p.add_run(item_limpo).bold = True
+                p.add_run(f": {_limpar_pontuacao(comentarios[item])}{pontuacao}")
+            else:
+                p.add_run(f"{item_limpo}{pontuacao}").bold = True
+
+    # 3. CRITÉRIOS DE QUALIDADE E ACEITAÇÃO
     num_secao = 3
-    if dados.get('itens_qualidade'):
-        doc.add_heading(f'{num_secao}. PADRÃO DE QUALIDADE', 1)
-        for item in dados['itens_qualidade']: doc.add_paragraph(item, style='List Bullet')
+    itens_qual_doc = dados.get('itens_qualidade', [])
+    if itens_qual_doc:
+        add_section_heading(f'{num_secao}. CRITÉRIOS DE QUALIDADE E ACEITAÇÃO')
+        total_q = len(itens_qual_doc)
+        for idx, item in enumerate(itens_qual_doc):
+            pontuacao = "." if idx == total_q - 1 else ";"
+            p = doc.add_paragraph(f"{_limpar_pontuacao(item)}{pontuacao}", style='List Bullet')
+            p.paragraph_format.space_after = Pt(2)
         num_secao += 1
 
-    doc.add_heading(f'{num_secao}. MATRIZ DE RESPONSABILIDADES', 1)
-    tm = doc.add_table(rows=1, cols=4); tm.style = 'Table Grid'
-    h = tm.rows[0].cells; h[0].text = "ITEM"; h[1].text = "SIARCON"; h[2].text = "FORNECEDOR"; h[3].text = "FORA DO ESCOPO"
-    for k, v in dados.get('matriz', {}).items():
-        row = tm.add_row().cells; row[0].text = k
-        row[1].text = "X" if v == "SIARCON" else ""; row[2].text = "X" if v == "FORNECEDOR" else ""
-        row[3].text = "X" if v == "FORA DO ESCOPO" else ""
+    # 4. MATRIZ DE RESPONSABILIDADES
+    add_section_heading(f'{num_secao}. MATRIZ DE RESPONSABILIDADES')
+    tm = doc.add_table(rows=1, cols=4)
+    tm.style = 'Table Grid'
+    tm.alignment = WD_TABLE_ALIGNMENT.CENTER
+    col_widths = [Inches(3.4), Inches(1.1), Inches(1.2), Inches(1.2)]
+    headers = ["ITEM", "SIARCON", "FORNECEDOR", "FORA DO ESCOPO"]
+    for i, h_text in enumerate(headers):
+        cell = tm.rows[0].cells[i]
+        cell.width = col_widths[i]
+        _set_cell_bg(cell, "1B365D")
+        _set_cell_margins(cell, 70, 70, 80, 80)
+        cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+        p = cell.paragraphs[0]
+        p.alignment = WD_ALIGN_PARAGRAPH.LEFT if i == 0 else WD_ALIGN_PARAGRAPH.CENTER
+        r = p.add_run(h_text)
+        r.bold = True
+        r.font.size = Pt(9.5)
+        r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+
+    for r_idx, (k, v) in enumerate(dados.get('matriz', {}).items()):
+        row = tm.add_row()
+        vals = [k, "X" if v == "SIARCON" else "", "X" if v == "FORNECEDOR" else "", "X" if v == "FORA DO ESCOPO" else ""]
+        bg = "F7F9FC" if r_idx % 2 == 1 else "FFFFFF"
+        for i, val in enumerate(vals):
+            cell = row.cells[i]
+            cell.width = col_widths[i]
+            _set_cell_bg(cell, bg)
+            _set_cell_margins(cell, 55, 55, 80, 80)
+            cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+            p = cell.paragraphs[0]
+            p.alignment = WD_ALIGN_PARAGRAPH.LEFT if i == 0 else WD_ALIGN_PARAGRAPH.CENTER
+            r = p.add_run(val)
+            r.font.size = Pt(9.5)
+            if i > 0 and val == "X":
+                r.bold = True
+                r.font.color.rgb = cor_primaria
     num_secao += 1
 
-    doc.add_heading(f'{num_secao}. SEGURANÇA (SMS)', 1)
-    for i in SMS_PADRAO_DOC: doc.add_paragraph(i, style='List Bullet')
-    for nr in dados.get('nrs_selecionadas', []): doc.add_paragraph(nr, style='List Bullet')
-    if dados.get('sms_livre'): doc.add_paragraph(dados['sms_livre'])
+    # 5. SEGURANÇA (SMS)
+    add_section_heading(f'{num_secao}. SEGURANÇA (SMS)')
+    lista_sms_completa = list(SMS_PADRAO_DOC) + list(dados.get('nrs_selecionadas', []))
+    if dados.get('sms_livre'):
+        for linha in str(dados['sms_livre']).splitlines():
+            if linha.strip():
+                lista_sms_completa.append(linha.strip())
+
+    total_sms = len(lista_sms_completa)
+    for idx, item_sms in enumerate(lista_sms_completa):
+        pontuacao = "." if idx == total_sms - 1 else ";"
+        p = doc.add_paragraph(f"{_limpar_pontuacao(item_sms)}{pontuacao}", style='List Bullet')
+        p.paragraph_format.space_after = Pt(2)
     num_secao += 1
 
-    doc.add_heading(f'{num_secao}. COMERCIAL', 1)
-    if dados.get('valor_total'): doc.add_paragraph(f"Valor Global: {dados['valor_total']} (valor fixo e irreajustável)")
-    if dados.get('valor_siarcon'): doc.add_paragraph(f"Faturamento SIARCON: {dados['valor_siarcon']}")
-    if dados.get('flag_fat_direto') and dados.get('valor_direto'): doc.add_paragraph(f"Faturamento Direto: {dados['valor_direto']}")
-    doc.add_paragraph(f"Condição de Pagamento: {dados.get('condicao_pgto','')}")
-    if dados.get('obs_gerais'): doc.add_paragraph(f"Obs: {dados['obs_gerais']}")
+    # 6. COMERCIAL
+    add_section_heading(f'{num_secao}. COMERCIAL')
+    if dados.get('valor_total'):
+        p = doc.add_paragraph()
+        p.paragraph_format.space_after = Pt(4)
+        p.add_run("Valor Global: ").bold = True
+        p.add_run(f"{dados['valor_total']} (valor fixo e irreajustável)")
+    if dados.get('valor_siarcon'):
+        p = doc.add_paragraph()
+        p.paragraph_format.space_after = Pt(4)
+        p.add_run("Faturamento SIARCON: ").bold = True
+        p.add_run(f"{dados['valor_siarcon']}")
+    if dados.get('flag_fat_direto') and dados.get('valor_direto'):
+        p = doc.add_paragraph()
+        p.paragraph_format.space_after = Pt(4)
+        p.add_run("Faturamento Direto: ").bold = True
+        p.add_run(f"{dados['valor_direto']}")
+    if dados.get('condicao_pgto'):
+        p = doc.add_paragraph()
+        p.paragraph_format.space_after = Pt(4)
+        p.add_run("Condição de Pagamento: ").bold = True
+        p.add_run(str(dados.get('condicao_pgto', '')).strip())
+    if dados.get('obs_gerais'):
+        p = doc.add_paragraph()
+        p.paragraph_format.space_after = Pt(4)
+        p.add_run("Obs: ").bold = True
+        p.add_run(str(dados['obs_gerais']).strip())
 
-    b = io.BytesIO(); doc.save(b); b.seek(0); return b
+    b = io.BytesIO()
+    doc.save(b)
+    b.seek(0)
+    return b
 
 st.title(f"💧 {DISCIPLINA_ATUAL}")
 if dados_edit: st.info(f"Editando: {dados_edit.get('obra')} | Cliente: {dados_edit.get('cliente')}")
@@ -249,7 +399,7 @@ with tab2:
     tec_livre = st.text_area("Observações Gerais:", value=dados_edit.get('tecnico_livre', ''))
     
     # --- ITENS DE QUALIDADE ---
-    st.divider(); st.markdown("#### Qualidade")
+    st.divider(); st.markdown("#### Critérios de Qualidade e Aceitação")
     key_ms_qual = f"ms_qual_{DISCIPLINA_ATUAL}_{id_projeto or 'novo'}"
     itens_salvos_q = dados_edit.get('itens_qualidade', [])
     if isinstance(itens_salvos_q, str) and itens_salvos_q.strip():
@@ -348,8 +498,9 @@ with col_b2:
             st.error("Erro ao salvar.")
     if st.session_state.get(f'btn_docx_{DISCIPLINA_ATUAL}', False):
         b = gerar_docx(dados)
+        rev_nome = f"_{revisao.strip()}" if revisao.strip() and revisao.strip() != '-' else ""
         st.download_button(
-            "📥 BAIXAR DOCX GERADO", 
-            b, 
-            file_name=f"Escopo_{DISCIPLINA_ATUAL}_{forn.strip() or 'Fornecedor'}.docx"
+            "📥 BAIXAR DOCX GERADO",
+            b,
+            file_name=f"Escopo_{DISCIPLINA_ATUAL}_{forn.strip() or 'Fornecedor'}{rev_nome}.docx"
         )
